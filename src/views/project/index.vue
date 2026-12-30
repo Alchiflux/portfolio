@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import SiderExpand from "@/components/SiderExpand.vue";
 import { projects } from "@/projects";
 const props = defineProps<{ kind: "twin" | "admin" | "chat" | "shop" }>();
 const project = computed(
@@ -9,7 +10,10 @@ const project = computed(
 <template>
   <main class="project-page">
     <section class="content">
-      <RouterLink class="back" to="/">← 返回作品展示</RouterLink>
+      <header class="topbar">
+        <SiderExpand />
+        <RouterLink class="back" to="/">← 返回作品展示</RouterLink>
+      </header>
       <div class="heading">
         <div>
           <p class="number">{{ project.number }} / 05</p>
@@ -67,19 +71,7 @@ const project = computed(
 .topbar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: var(--header-height);
-  padding: 0 36px 0 var(--page-header-inset, 36px);
-  border-bottom: 1px solid #eaecf2;
-  background: white;
-  font-size: 13px;
-}
-.topbar a {
-  color: #8993a4;
-  text-decoration: none;
-}
-.topbar span {
-  color: #c3c9d3;
+  gap: 12px;
 }
 .content {
   max-width: 1200px;
@@ -257,9 +249,6 @@ h1 {
   }
   .mock {
     width: 85%;
-  }
-  .topbar {
-    padding-left: var(--page-header-inset, 24px);
   }
 }
 </style>
