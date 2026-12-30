@@ -1,13 +1,12 @@
 <script setup lang="ts">
 import {
   type Path,
-  type LatLngBoundsExpression,
+  type Point,
   GeoJSON,
   LatLngBounds,
   LeafletMap,
   TileLayer,
 } from "leaflet";
-import { bbox } from "@turf/turf";
 import "leaflet/styles.css";
 import { nextTick, onMounted, onBeforeUnmount } from "vue";
 import countryBounds from "../assets/countryBounds.json";
@@ -18,12 +17,6 @@ const emit = defineEmits<{
   select: [name: string];
   error: [message: string];
 }>();
-function getBounds(geojson: Parameters<typeof bbox>[0]) {
-  const [west, south, east, north] = bbox(geojson, { recompute: true });
-  return new LatLngBounds([south!, west!], [north!, east!]);
-}
-
-const maxBounds = getBounds(countryBounds as Parameters<typeof bbox>[0]);
 const boundaryStyle = {
   color: "#57d9ec",
   weight: 1,
@@ -37,42 +30,51 @@ let provinceLayer: GeoJSON;
 let detailLayer: GeoJSON | null = null;
 let request: AbortController | null = null;
 type MaskGeometry = { type: string; coordinates: unknown };
-let currentBounds: LatLngBoundsExpression = maxBounds;
-let maskGeometry = countryBounds.features[0]!.geometry as MaskGeometry;
+type Mask = { path: string; origin: Point; bounds: LatLngBounds };
+const nationalGeometry = countryBounds.features[0]!.geometry;
+const masks = new WeakMap<MaskGeometry, Mask>();
+const cityLayers = new Map<number, GeoJSON>();
+const maskZoom = 10;
+let currentMask: Mask;
 let maskPath: SVGPathElement;
 let resizeObserver: ResizeObserver;
-let maskFrame = 0;
 const maskId = `map-tile-mask-${Math.random().toString(36).slice(2)}`;
 
-function updateMask() {
+function getMask(geometry: MaskGeometry): Mask {
+  const cached = masks.get(geometry);
+  if (cached) return cached;
+
   const polygons =
-    maskGeometry.type === "Polygon"
-      ? [maskGeometry.coordinates as number[][][]]
-      : (maskGeometry.coordinates as number[][][][]);
-  maskPath.setAttribute(
-    "d",
-    polygons
-      .flatMap((polygon) =>
-        polygon.map(
-          (ring) =>
-            ring
-              .map(([lng, lat], index) => {
-                const point = map.latLngToLayerPoint([lat!, lng!]);
-                return `${index ? "L" : "M"}${point.x} ${point.y}`;
-              })
-              .join(" ") + " Z",
-        ),
-      )
-      .join(" "),
-  );
+    geometry.type === "Polygon"
+      ? [geometry.coordinates as number[][][]]
+      : (geometry.coordinates as number[][][][]);
+  const bounds = new LatLngBounds();
+  const commands: string[] = [];
+  // Anchor coordinates near the region to retain SVG precision at high zoom.
+  let origin: Point | undefined;
+  for (const polygon of polygons) {
+    for (const ring of polygon) {
+      for (const [index, [lng, lat]] of ring.entries()) {
+        const coords: [number, number] = [lat!, lng!];
+        bounds.extend(coords);
+        const point = map.project(coords, maskZoom);
+        origin ??= point;
+        commands.push(`${index ? "L" : "M"}${point.x - origin.x} ${point.y - origin.y}`);
+      }
+      commands.push("Z");
+    }
+  }
+  const mask = { path: commands.join(" "), origin: origin!, bounds };
+  masks.set(geometry, mask);
+  return mask;
 }
 
-function scheduleMaskUpdate() {
-  if (maskFrame) return;
-  maskFrame = requestAnimationFrame(() => {
-    maskFrame = 0;
-    updateMask();
-  });
+function updateMaskTransform() {
+  const scale = map.getZoomScale(map.getZoom(), maskZoom);
+  const offset = currentMask.origin.multiplyBy(scale).subtract(map.getPixelOrigin());
+  const transform = `translate(${offset.x} ${offset.y}) scale(${scale})`;
+  if (maskPath.getAttribute("transform") !== transform)
+    maskPath.setAttribute("transform", transform);
 }
 
 function fitCurrentBounds(animate = false) {
@@ -103,15 +105,16 @@ function fitCurrentBounds(animate = false) {
     animate &&
     !window.matchMedia("(prefers-reduced-motion: reduce)").matches
   ) {
-    map.flyToBounds(currentBounds, { ...options, duration: 0.8 });
+    map.flyToBounds(currentMask.bounds, { ...options, duration: 0.8 });
   } else {
-    map.fitBounds(currentBounds, { ...options, animate: false });
+    map.fitBounds(currentMask.bounds, { ...options, animate: false });
   }
 }
 
 function setMask(geometry: MaskGeometry) {
-  maskGeometry = geometry;
-  updateMask();
+  currentMask = getMask(geometry);
+  maskPath.setAttribute("d", currentMask.path);
+  if (map.getZoom() != null) updateMaskTransform();
 }
 
 function addName(layer: GeoJSON | Path, name: unknown) {
@@ -132,6 +135,7 @@ onMounted(() => {
     minZoom: 3,
     zoomSnap: 0.1,
     zoomControl: false,
+    trackResize: false,
   });
   const svgNamespace = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(svgNamespace, "svg");
@@ -146,14 +150,16 @@ onMounted(() => {
   clip.appendChild(maskPath);
   svg.appendChild(clip);
   map.getContainer().appendChild(svg);
-  map.on("zoomend moveend viewreset", updateMask);
-  map.on("zoom", scheduleMaskUpdate);
+  setMask(nationalGeometry);
+  map.on("zoom moveend", updateMaskTransform);
   fitCurrentBounds();
-  updateMask();
+  let size = map.getSize();
   resizeObserver = new ResizeObserver(() => {
+    const container = map.getContainer();
+    if (size.x === container.clientWidth && size.y === container.clientHeight) return;
     map.invalidateSize({ pan: false });
+    size = map.getSize();
     fitCurrentBounds();
-    updateMask();
   });
   resizeObserver.observe(map.getContainer());
   const tiles = new TileLayer(
@@ -185,18 +191,19 @@ onMounted(() => {
       layer.on("pointerout", () => provinceLayer.resetStyle(layer));
       layer.on("click", () => {
         if (request || detailLayer) return;
-        const bounds = getBounds(feature);
         provinceLayer.resetStyle(layer);
         map.removeLayer(provinceLayer);
-        detailLayer = new GeoJSON(feature, {
+        const cached = cityLayers.get(adcode);
+        const detail = cached ?? new GeoJSON(feature, {
           style: boundaryStyle,
           interactive: false,
-        }).addTo(map);
-        currentBounds = bounds;
+        });
+        detailLayer = detail.addTo(map);
         setMask(feature.geometry as MaskGeometry);
         emit("select", String(name));
         void nextTick(() => fitCurrentBounds(true));
         emit("error", "");
+        if (cached) return;
         const controller = new AbortController();
         request = controller;
         void loadCities(adcode, controller);
@@ -224,6 +231,9 @@ async function loadCities(adcode: number, controller: AbortController) {
     });
     if (detailLayer) map.removeLayer(detailLayer);
     detailLayer = cities.addTo(map);
+    // Bound the number of detached layers and their permanent labels.
+    if (cityLayers.size >= 3) cityLayers.delete(cityLayers.keys().next().value!);
+    cityLayers.set(adcode, cities);
   } catch {
     if (!controller.signal.aborted)
       emit("error", "市级边界加载失败，请返回全国后重试");
@@ -247,15 +257,13 @@ function backToNational() {
   detailLayer = null;
   provinceLayer?.addTo(map);
   emit("error", "");
-  currentBounds = maxBounds;
-  setMask(countryBounds.features[0]!.geometry as MaskGeometry);
+  setMask(nationalGeometry);
   void nextTick(resetView);
 }
 defineExpose({ zoomIn, zoomOut, resetView, backToNational });
 onBeforeUnmount(() => {
   request?.abort();
   resizeObserver?.disconnect();
-  cancelAnimationFrame(maskFrame);
   map?.remove();
 });
 </script>
