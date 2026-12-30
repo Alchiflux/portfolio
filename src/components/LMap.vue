@@ -208,7 +208,7 @@ onMounted(() => {
 async function loadCities(adcode: number, controller: AbortController) {
   try {
     const response = await fetch(
-      `https://geo.datav.aliyun.com/areas_v3/bound/${adcode}_full.json`,
+      `/geo-api/areas_v3/bound/${adcode}_full.json`,
       { signal: controller.signal },
     );
     if (!response.ok) throw new Error("Failed to load city boundaries");

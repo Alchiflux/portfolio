@@ -12,6 +12,11 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/stats-api/, ""),
       },
+      "/geo-api": {
+        target: "https://geo.datav.aliyun.com",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/geo-api/, ""),
+      },
     },
   },
   resolve: {

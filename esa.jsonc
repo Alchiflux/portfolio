@@ -1,0 +1,13 @@
+{
+  "entry": "./edge.js",
+  "installCommand": "pnpm install --frozen-lockfile",
+  "buildCommand": "pnpm run build",
+  "assets": {
+    "directory": "./dist",
+    "notFoundStrategy": "singlePageApplication",
+  },
+  "edgeFunctionFirst": [
+    "/geo-api/areas_v3/bound/*",
+    "/stats-api/dg/website/publicrelease/web/external/stream/esData",
+  ],
+}
